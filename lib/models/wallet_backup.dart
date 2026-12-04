@@ -6,7 +6,7 @@ import 'package:noosphere_flutter/noosphere_flutter.dart';
 
 import '../services/backup_cbor.dart';
 import '../services/peercoin_network_service.dart';
-import '../services/roast_key_service.dart';
+import '../services/roast/roast_key_service.dart';
 import '../services/wallet_key_service.dart';
 import 'group_transition.dart';
 import 'roast_setup.dart';

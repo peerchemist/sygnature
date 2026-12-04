@@ -11,7 +11,7 @@ import 'package:noosphere_flutter/noosphere_flutter.dart';
 import 'package:noosphere_server/noosphere_server.dart';
 import 'package:noosphere_server/testing.dart';
 import 'package:sygnature_ng/models/roast_setup.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 
 import '../test/fixtures/wallet_backup_fixture.dart';

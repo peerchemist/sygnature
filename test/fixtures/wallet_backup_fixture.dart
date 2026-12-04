@@ -7,7 +7,7 @@ import 'package:sygnature_ng/models/wallet_account.dart';
 import 'package:sygnature_ng/models/wallet_backup.dart';
 import 'package:sygnature_ng/models/wallet_vault.dart';
 import 'package:sygnature_ng/services/peercoin_network_service.dart';
-import 'package:sygnature_ng/services/roast_key_service.dart';
+import 'package:sygnature_ng/services/roast/roast_key_service.dart';
 import 'package:sygnature_ng/services/wallet_key_service.dart';
 
 /// Public, synthetic test data. Polynomial f(x)=1+2x, identifiers 1 and 2.

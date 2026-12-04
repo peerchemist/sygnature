@@ -8,7 +8,7 @@ import 'package:noosphere_flutter/noosphere_flutter.dart' show NoosphereFlutter;
 import 'package:sygnature_ng/models/group_transition.dart';
 import 'package:sygnature_ng/models/roast_setup.dart';
 import 'package:sygnature_ng/models/wallet_vault.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 
 const _rootSeedHex =

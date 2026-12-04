@@ -2,8 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noosphere_flutter/noosphere_flutter.dart';
-import 'package:sygnature_ng/services/roast_runtime.dart';
-import 'package:sygnature_ng/services/roast_signing_request_state.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime.dart';
+import 'package:sygnature_ng/services/roast/roast_signing_request_state.dart';
 
 void main() {
   late List<RoastRuntimeEvent> events;

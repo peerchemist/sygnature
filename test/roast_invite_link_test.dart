@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 
 void main() {
   test('ROAST invitation app links round trip through the verified domain', () {

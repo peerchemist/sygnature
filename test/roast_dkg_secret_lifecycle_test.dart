@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:noosphere_flutter/noosphere_flutter.dart';
 import 'package:noosphere_flutter/testing.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 import 'package:sygnature_ng/storage/public_feed_store.dart';
 

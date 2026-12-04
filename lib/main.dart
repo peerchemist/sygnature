@@ -19,7 +19,7 @@ import 'services/ios_public_feed_work.dart';
 import 'services/public_feed_poller.dart';
 import 'services/electrumx_service.dart';
 import 'services/peercoin_network_service.dart';
-import 'services/roast_runtime_manager.dart';
+import 'services/roast/roast_runtime_manager.dart';
 import 'storage/wallet_repository.dart';
 import 'storage/public_feed_store.dart';
 import 'services/wallet_backup_service.dart';

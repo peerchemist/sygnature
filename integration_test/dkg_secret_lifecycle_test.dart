@@ -9,7 +9,7 @@ import 'package:logger/logger.dart';
 import 'package:noosphere_flutter/noosphere_flutter.dart';
 import 'package:noosphere_flutter/testing.dart';
 import 'package:sygnature_ng/services/backup_envelope.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/services/wallet_backup_service.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 import 'package:sygnature_ng/storage/wallet_repository.dart';

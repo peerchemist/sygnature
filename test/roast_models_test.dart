@@ -7,8 +7,8 @@ import 'package:noosphere_flutter/noosphere_flutter.dart';
 import 'package:sygnature_ng/models/roast_setup.dart';
 import 'package:sygnature_ng/models/wallet_account.dart';
 import 'package:sygnature_ng/models/wallet_vault.dart';
-import 'package:sygnature_ng/services/roast_key_service.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_key_service.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 
 void main() {
   setUpAll(NoosphereFlutter.initializeNative);

@@ -19,7 +19,7 @@ import 'package:sygnature_ng/main.dart';
 import 'package:sygnature_ng/models/roast_setup.dart';
 import 'package:sygnature_ng/services/peercoin_network_service.dart';
 import 'package:sygnature_ng/services/electrumx_service.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 import 'package:sygnature_ng/storage/wallet_repository.dart';
 

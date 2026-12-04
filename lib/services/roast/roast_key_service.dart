@@ -14,9 +14,9 @@ import 'package:coinlib/coinlib.dart'
         hexToBytes;
 import 'package:noosphere_flutter/noosphere_flutter.dart';
 
-import '../models/roast_setup.dart';
-import '../models/wallet_network.dart';
-import 'peercoin_network_service.dart';
+import '../../models/roast_setup.dart';
+import '../../models/wallet_network.dart';
+import '../peercoin_network_service.dart';
 
 class RoastParticipantMaterial({
   required final String cardId,

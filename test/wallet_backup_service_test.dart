@@ -12,7 +12,7 @@ import 'package:sygnature_ng/models/wallet_backup.dart';
 import 'package:sygnature_ng/models/roast_setup.dart';
 import 'package:sygnature_ng/models/wallet_vault.dart';
 import 'package:sygnature_ng/services/backup_envelope.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/services/wallet_backup_service.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 import 'package:sygnature_ng/storage/wallet_repository.dart';

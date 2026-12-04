@@ -8,26 +8,22 @@ const _roomEnrollmentTimeout = Duration(seconds: 30);
 /// process-wide while Dart stream tokens are allocated per isolate, so a
 /// root-isolate stream can collide with a worker-isolate stream and abort the
 /// wrong native task. `Endpoint.addr` is a plain synchronous FRB call.
-Future<void> _waitForHomeRelay(Endpoint endpoint, Duration timeout) async {
+Future<void> _waitForHomeRelay(Endpoint endpoint) async {
   if (endpoint.addr.relayUrls.isNotEmpty) return;
   final completer = Completer<void>();
   final timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
     if (endpoint.isClosed) {
-      if (!completer.isCompleted) {
-        completer.completeError(
-          StateError(
-            'The Iroh endpoint closed before a home relay was selected.',
-          ),
-        );
-      }
-      return;
-    }
-    if (endpoint.addr.relayUrls.isNotEmpty && !completer.isCompleted) {
+      completer.completeError(
+        StateError(
+          'The Iroh endpoint closed before a home relay was selected.',
+        ),
+      );
+    } else if (endpoint.addr.relayUrls.isNotEmpty) {
       completer.complete();
     }
   });
   try {
-    await completer.future.timeout(timeout);
+    await completer.future.timeout(_roomEnrollmentTimeout);
   } finally {
     timer.cancel();
   }
@@ -41,24 +37,27 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
     if (setup.role != RoastSetupRole.host || !setup.isFinalized) {
       throw StateError('Only a host with a complete roster can create a room.');
     }
+    final setupId = setup.id;
+    final scope = RoastRuntimeManager._roastScope(setupId);
     AppLogger.info(
-      '${RoastRuntimeManager._roastScope(setup.id)} Creating room for '
+      '$scope Creating room for '
       '${setup.participantCount} participants (threshold ${setup.threshold})',
     );
-    _setups[setup.id] = setup;
+    _setups[setupId] = setup;
     final server = await _ensureRoomServer(setup);
     AppLogger.info(
-      '${RoastRuntimeManager._irohScope(setup.id)} Waiting for coordinator discovery',
+      '${RoastRuntimeManager._irohScope(setupId)} Waiting for coordinator discovery',
     );
-    await _waitForHomeRelay(server.endpoint, const Duration(seconds: 30));
+    await _waitForHomeRelay(server.endpoint);
     final rooms = server.rooms!;
+    final roomId = setup.groupId;
     late RoomSnapshot room;
     try {
-      room = await rooms.getRoom(setup.groupId);
+      room = await rooms.getRoom(roomId);
     } on RoomException catch (error) {
       if (error.code != RoomFailureCode.unknownRoom) rethrow;
       room = await rooms.createRoom(
-        roomId: setup.groupId,
+        roomId: roomId,
         expectedParticipants: setup.participantCount,
         threshold: setup.threshold,
       );
@@ -68,48 +67,44 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
         room.threshold != setup.threshold) {
       throw StateError('The saved invitation room does not match this setup.');
     }
-    final participantKeys = setup.participants
-        .map((participant) => participant.publicKeyHex)
-        .toSet();
-    if (room.participants.any(
-          (participant) => !participantKeys.contains(participant.publicKey.hex),
-        ) ||
+    final rosterKeys = {
+      for (final signer in setup.participants) signer.publicKeyHex,
+    };
+    final enrolledKeys = {
+      for (final signer in room.participants) signer.publicKey.hex,
+    };
+    if (!rosterKeys.containsAll(enrolledKeys) ||
         room.invites.any(
-          (invite) => !participantKeys.contains(
-            invite.expectedParticipantPublicKey.hex,
-          ),
+          (invite) =>
+              !rosterKeys.contains(invite.expectedParticipantPublicKey.hex),
         )) {
       throw StateError('The saved invitation room has an unexpected signer.');
     }
     for (final invite in room.invites.where(
       (invite) => invite.status == RoomInviteStatus.pending,
     )) {
-      await rooms.revokeRoomInvite(
-        roomId: setup.groupId,
-        inviteId: invite.inviteId,
-      );
+      await rooms.revokeRoomInvite(roomId: roomId, inviteId: invite.inviteId);
     }
-    final coordinator = RoastRuntimeManager._coordinator(server.address);
-    final preparedRoom = RoastRoomCreation(
-      invites: const [],
-      coordinatorEndpointId: server.address.id.asBytes(),
-      coordinatorId: coordinator.id,
-      coordinatorRelayUrls: coordinator.relayUrls,
-      coordinatorIpAddrs: coordinator.ipAddrs,
-    );
-    await beforeInvitations?.call(preparedRoom);
+    final address = server.address;
+    final coordinator = RoastRuntimeManager._coordinator(address);
+    final coordinatorEndpointId = address.id.asBytes();
+    RoastRoomCreation roomCreation(List<NoosphereRoomInvite> invites) =>
+        RoastRoomCreation(
+          invites: invites,
+          coordinatorEndpointId: coordinatorEndpointId,
+          coordinatorId: coordinator.id,
+          coordinatorRelayUrls: coordinator.relayUrls,
+          coordinatorIpAddrs: coordinator.ipAddrs,
+        );
+    await beforeInvitations?.call(roomCreation(const []));
     final privateKey = ECPrivateKey.fromHex(
       setup.localParticipantPrivateKeyHex,
     );
     final issued = <NoosphereRoomInvite>[];
     for (final participant in setup.participants) {
-      if (room.participants.any(
-        (enrolled) => enrolled.publicKey.hex == participant.publicKeyHex,
-      )) {
-        continue;
-      }
+      if (enrolledKeys.contains(participant.publicKeyHex)) continue;
       final invite = await rooms.issueRoomInvite(
-        roomId: setup.groupId,
+        roomId: roomId,
         expectedParticipantPublicKey: ECCompressedPublicKey.fromHex(
           participant.publicKeyHex,
         ),
@@ -130,30 +125,22 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
       }
     }
     AppLogger.info(
-      '${RoastRuntimeManager._roastScope(setup.id)} Room created; issued ${issued.length} '
-      'participant-bound invites',
+      '$scope Room created; issued ${issued.length} participant-bound invites',
     );
     if (issued.isNotEmpty &&
-        identical(_roomServers[setup.id], server) &&
+        identical(_roomServers[setupId], server) &&
         !server.isClosed) {
-      _emitSnapshotValues(setup.id, _enrollingRoomSnapshot(coordinator));
+      _emitSnapshotValues(setupId, _enrollingRoomSnapshot(coordinator));
     }
-    return RoastRoomCreation(
-      invites: issued,
-      coordinatorEndpointId: preparedRoom.coordinatorEndpointId,
-      coordinatorId: coordinator.id,
-      coordinatorRelayUrls: coordinator.relayUrls,
-      coordinatorIpAddrs: coordinator.ipAddrs,
-    );
+    return roomCreation(issued);
   }
 
   Future<RoomSnapshot> _joinRoom(
     RoastSetup setup,
     NoosphereRoomInvite link,
   ) async {
-    AppLogger.info(
-      '${RoastRuntimeManager._roastScope(setup.id)} Validating room invite',
-    );
+    final scope = RoastRuntimeManager._roastScope(setup.id);
+    AppLogger.info('$scope Validating room invite');
     final invite = link.invite;
     if (invite.expectedParticipantPublicKey.hex !=
         setup.localParticipant.publicKeyHex) {
@@ -168,6 +155,7 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
     final coordinatorId = EndpointId.fromBytes(invite.coordinatorEndpointId);
     late final IrohRoomEnrollmentApi api;
     final elapsed = Stopwatch()..start();
+    Object? transportError;
     try {
       api = await IrohRoomEnrollmentApi.connect(
         IrohClientTransportConfig(
@@ -179,14 +167,7 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
         ),
       );
     } on Object catch (error, stackTrace) {
-      unawaited(
-        AppDiagnostics.recordRoastConnection(
-          stage: 'enrollmentTransport',
-          elapsed: elapsed.elapsed,
-          succeeded: false,
-          error: error,
-        ),
-      );
+      transportError = error;
       Error.throwWithStackTrace(
         RoastEnrollmentFailure(
           kind: RoastEnrollmentFailureKind.coordinatorConnection,
@@ -194,14 +175,16 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
         ),
         stackTrace,
       );
+    } finally {
+      unawaited(
+        AppDiagnostics.recordRoastConnection(
+          stage: 'enrollmentTransport',
+          elapsed: elapsed.elapsed,
+          succeeded: transportError == null,
+          error: transportError,
+        ),
+      );
     }
-    unawaited(
-      AppDiagnostics.recordRoastConnection(
-        stage: 'enrollmentTransport',
-        elapsed: elapsed.elapsed,
-        succeeded: true,
-      ),
-    );
 
     late final RoomSnapshot room;
     try {
@@ -211,46 +194,27 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
       } finally {
         await api.close();
       }
-    } on RoomEnrollmentProtocolException catch (error, stackTrace) {
-      Error.throwWithStackTrace(
-        RoastEnrollmentFailure(
+    } on Object catch (error, stackTrace) {
+      final failure = switch (error) {
+        RoomEnrollmentProtocolException(:final code) => RoastEnrollmentFailure(
           kind: RoastEnrollmentFailureKind.rejected,
           cause: error,
-          roomFailureCode: error.code,
+          roomFailureCode: code,
         ),
-        stackTrace,
-      );
-    } on TimeoutException catch (error, stackTrace) {
-      Error.throwWithStackTrace(
-        RoastEnrollmentFailure(
-          kind: RoastEnrollmentFailureKind.timeout,
+        _ => RoastEnrollmentFailure(
+          kind: switch (error) {
+            TimeoutException() => RoastEnrollmentFailureKind.timeout,
+            FormatException() => RoastEnrollmentFailureKind.malformedResponse,
+            _ => RoastEnrollmentFailureKind.connection,
+          },
           cause: error,
         ),
-        stackTrace,
-      );
-    } on FormatException catch (error, stackTrace) {
-      Error.throwWithStackTrace(
-        RoastEnrollmentFailure(
-          kind: RoastEnrollmentFailureKind.malformedResponse,
-          cause: error,
-        ),
-        stackTrace,
-      );
-    } on Object catch (error, stackTrace) {
-      Error.throwWithStackTrace(
-        RoastEnrollmentFailure(
-          kind: RoastEnrollmentFailureKind.connection,
-          cause: error,
-        ),
-        stackTrace,
-      );
+      };
+      Error.throwWithStackTrace(failure, stackTrace);
     }
-    AppLogger.info(
-      '${RoastRuntimeManager._roastScope(setup.id)} Room enrollment completed',
-    );
+    AppLogger.info('$scope Room enrollment completed');
     if (room.roomId != invite.roomId ||
-        bytesToHex(room.coordinatorEndpointId) !=
-            bytesToHex(invite.coordinatorEndpointId) ||
+        !bytesEqual(room.coordinatorEndpointId, invite.coordinatorEndpointId) ||
         room.participants.isEmpty) {
       throw const FormatException(
         'The enrollment response does not match the room invitation.',
@@ -418,7 +382,7 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
     if (setup == null || _backupPaused || _events.isClosed) return;
     try {
       final server = await _ensureRoomServer(setup);
-      await _waitForHomeRelay(server.endpoint, _roomEnrollmentTimeout);
+      await _waitForHomeRelay(server.endpoint);
       AppLogger.info(
         '${RoastRuntimeManager._irohScope(setupId)} Room coordinator restarted',
       );
@@ -495,8 +459,7 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
       if (setup == null || server == null) return;
       final frozen = await server.freezeRoom(setup.groupId);
       final expected = RoastRuntimeManager._group(setup);
-      if (bytesToHex(frozen.groupFingerprint!) !=
-          bytesToHex(expected.fingerprint)) {
+      if (!bytesEqual(frozen.groupFingerprint!, expected.fingerprint)) {
         throw StateError('The frozen room roster does not match the setup.');
       }
       AppLogger.info(

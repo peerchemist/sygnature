@@ -4,8 +4,8 @@ import 'dart:typed_data';
 
 import 'package:noosphere_flutter/noosphere_flutter.dart';
 
-import '../models/roast_setup.dart';
-import 'wallet_transaction_service.dart';
+import '../../models/roast_setup.dart';
+import '../wallet_transaction_service.dart';
 
 const roastDkgAttemptTtl = Duration(hours: 1);
 const defaultRoastSigningRequestTimeout = Duration(minutes: 30);

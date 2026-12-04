@@ -20,7 +20,7 @@ import 'package:sygnature_ng/services/ios_public_feed_work.dart';
 import 'package:sygnature_ng/services/peercoin_network_service.dart';
 import 'package:sygnature_ng/services/public_feed_notifications.dart';
 import 'package:sygnature_ng/services/public_feed_poller.dart';
-import 'package:sygnature_ng/services/roast_runtime_manager.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime_manager.dart';
 import 'package:sygnature_ng/storage/public_feed_store.dart';
 import 'package:sygnature_ng/storage/roast_storage.dart';
 import 'package:sygnature_ng/storage/wallet_repository.dart';

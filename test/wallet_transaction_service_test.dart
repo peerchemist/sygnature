@@ -6,8 +6,8 @@ import 'package:sygnature_ng/models/electrumx_utxo.dart';
 import 'package:sygnature_ng/models/wallet_network.dart';
 import 'package:sygnature_ng/models/wallet_transaction.dart';
 import 'package:sygnature_ng/services/peercoin_network_service.dart';
-import 'package:sygnature_ng/services/roast_key_service.dart';
-import 'package:sygnature_ng/services/roast_runtime.dart';
+import 'package:sygnature_ng/services/roast/roast_key_service.dart';
+import 'package:sygnature_ng/services/roast/roast_runtime.dart';
 import 'package:sygnature_ng/services/wallet_transaction_service.dart';
 import 'package:sygnature_ng/services/wallet_key_service.dart';
 
