@@ -665,38 +665,38 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/noosphere_client"
-      ref: "0.7.3"
-      resolved-ref: "0505d030fe5fda6c36ffd6690201c23fff0207b0"
+      ref: "0.7.5"
+      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.3"
+    version: "0.7.5"
   noosphere_flutter:
     dependency: "direct main"
     description:
       path: "packages/noosphere_flutter"
-      ref: "0.7.3"
-      resolved-ref: "0505d030fe5fda6c36ffd6690201c23fff0207b0"
+      ref: "0.7.5"
+      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.2"
+    version: "0.7.5"
   noosphere_protocol:
     dependency: "direct main"
     description:
       path: "packages/noosphere_protocol"
-      ref: "0.7.3"
-      resolved-ref: "0505d030fe5fda6c36ffd6690201c23fff0207b0"
+      ref: "0.7.5"
+      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.2"
+    version: "0.7.5"
   noosphere_server:
     dependency: "direct main"
     description:
       path: "packages/noosphere_server"
-      ref: "0.7.3"
-      resolved-ref: "0505d030fe5fda6c36ffd6690201c23fff0207b0"
+      ref: "0.7.5"
+      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.2"
+    version: "0.7.5"
   objective_c:
     dependency: transitive
     description:
