@@ -51,13 +51,12 @@ relay; that choice does not change the application wire format.
 Unauthenticated public-feed polling uses the separate
 `noosphere/public-feed-cbor/1` ALPN.
 
-For new setups, the coordinator's Iroh endpoint secret is deterministically
-derived from the validated wallet BIP-39 seed using the domain-separated path
-`m/83696968'/128169'/32'/index'`. The non-secret per-setup index and expected
-endpoint ID are persisted, but the derived secret is not. A valid legacy secret
-is still read for an existing setup so an upgrade preserves its pinned endpoint.
-The invitation supplies only the pinned coordinator endpoint ID. Iroh discovery
-finds the route, and the client verifies the remote endpoint identity while
+When Sygnature starts a coordinator, it derives the Iroh endpoint secret from
+the validated wallet BIP-39 seed using the domain-separated path
+`m/83696968'/128169'/32'/index'`. The setup records the non-secret derivation
+index and expected endpoint ID. Reusing the same seed and index recreates the
+same transport identity. The invitation supplies the pinned coordinator endpoint
+ID for Iroh discovery, and the client verifies the remote identity when
 establishing the connection.
 
 The Iroh endpoint identity and the ROAST participant authentication key have
@@ -76,10 +75,13 @@ Before that finalized group session exists, a new setup can use the separate
 `noosphere/roast-enrollment-cbor/1` protocol. The host persists room state and
 issues participant-bound, expiring invitations. A joining participant proves
 control of the expected authentication key while redeeming its invitation.
-When every expected participant has enrolled, the host freezes the roster and
-starts the ordinary coordinator and signer session for that immutable group.
-Room state survives a restart; an interrupted invitation redemption is
-reconciled instead of being replayed blindly.
+Room-based hosts run an `IrohServer` in the root isolate and start their local
+signer in the Noosphere worker after the room fills and the roster freezes. The
+same server handles enrollment and serves the frozen group. Direct-group hosts
+run the embedded coordinator in the worker. After an unexpected room server
+exit, Sygnature retries with delays of 2, 10 and 30 seconds. A minute of stable
+serving resets the retry budget. Room state survives a restart, and Sygnature
+reconciles interrupted invitation redemption against the saved enrollment state.
 
 The coordinator address may be replaced without changing the participant group
 or FROST key, but only after pending signing operations and nonce records have
@@ -143,7 +145,7 @@ snapshot boundary without a separate `Ready` message.
 
 ## 4. Wire encoding layers
 
-Noosphere 0.5.0 uses concrete typed messages encoded as restricted,
+Noosphere uses concrete typed messages encoded as restricted,
 deterministic CBOR. Each message is a definite-length map with stable
 nonnegative integer keys. Most cryptographic domain objects keep their
 deterministic Noosphere/coinlib binary representation and are carried unchanged
@@ -180,6 +182,11 @@ even for default values, while absent optional fields are omitted.
 The default `maxMessageLength` is 1 MiB (1,048,576 bytes) on both client and
 server. It bounds a FIN-delimited CBOR body and each persistent record. The
 effective limit is the smaller of the client and server configurations.
+
+The coordinator also reserves space in future session snapshots when admitting
+new signing requests, DKG requests and encrypted share events. The default
+snapshot budget is 1 MiB per group. A request can fit in one RPC and still be
+rejected if its state would exceed the snapshot budget.
 
 The signed request explanation in `SignaturesRequestDetails.message` is
 separately limited to 1 KiB (1024 UTF-8 bytes). Constructors enforce the limit
@@ -277,11 +284,10 @@ Wire version 1 deliberately rejects unknown CBOR fields and variants. Both wire
 and domain extensions need an explicit compatibility decision, versioning and
 a registered decoder.
 
-Public-feed checkpoint signatures now cover the CBOR-specific context
+Public-feed checkpoint signatures cover the CBOR-specific context
 `noosphere/public-feed/checkpoint/cbor/v1`, followed by a zero byte and the
-canonical page bytes. Legacy protobuf checkpoints and coordinator snapshots
-that contain the old public-feed representation are intentionally rejected;
-Noosphere 0.5.0 does not provide a migration shim for them.
+canonical page bytes. Noosphere rejects legacy protobuf checkpoints and
+coordinator snapshots that contain the old public-feed representation.
 
 ## 7. Signed request explanation and metadata
 
@@ -369,6 +375,7 @@ event replay. After it authenticates again, `SessionStarted.snapshot` contains:
 - currently online participants;
 - outstanding DKG requests;
 - unexpired signature requests, including their original signed details;
+- cancellation records retained through the original request expiry;
 - signing rounds in which this participant is expected to act;
 - completed signatures not yet acknowledged;
 - pending encrypted secret-share events.
@@ -378,13 +385,20 @@ from the same stream. There is no separate wire-level `Ready` message. The
 server establishes its internal ready phase before it writes `SessionStarted`
 and the queued/live events that follow it.
 
+While a signer is connected, Sygnature requests a signing snapshot immediately
+after startup and every minute by default. The `getSigningSnapshot` RPC queues
+a correlated event on the existing session stream with pending signing requests
+and cancellations. The signer reconciles those records with local state to
+recover missed events without reconnecting. If the coordinator reports that
+it does not support catch-up, Sygnature waits until reconnect to try again.
+
 Live connections and their event buffers are transient. DKG requests, signing
-requests and rounds, completed signatures and encrypted secret-share state are
-stored as one versioned `ServerStateSnapshot` after each protocol mutation.
-Sygnature stores that snapshot durably for each setup, so coordinator restart
-restores protocol state but requires clients to reconnect and reconcile through
-a new login snapshot. Ambiguous mutating RPCs are not replayed automatically
-because a previous attempt may already have consumed signing nonces.
+requests and rounds, signing cancellations, completed signatures and encrypted
+secret-share state are stored in a versioned `ServerStateSnapshot`. Sygnature
+stores that snapshot durably for each setup. After coordinator restart, clients
+reconnect and reconcile through a new login snapshot. A nonce-bearing signing
+operation with an unconfirmed outcome is unsafe to replay. If its request
+reappears after reconnect, the signer rejects the request.
 
 ## 10. Security properties and limits
 
@@ -423,9 +437,12 @@ cursor/state and notification bookkeeping. Android WorkManager and iOS
 pinned coordinator and post a generic local notification. They do not open the
 wallet vault, restore signer state or start a coordinator.
 
-On iOS, an APNs alert is the primary signal and `BGAppRefreshTask` is only a
-best-effort catch-up path. The APNs provider must send an opaque payload such
-as:
+The implemented iOS delivery paths are foreground polling and best-effort
+`BGAppRefreshTask` polling. Sygnature requests APNs registration after
+notification authorization. Push delivery still requires a device-token handoff
+and a provider that associates the token with an opaque wake-up registration.
+The provider holds the APNs credentials. A future alert payload can use
+this shape.
 
 ```json
 {
@@ -440,12 +457,9 @@ as:
 ```
 
 The payload must not include a group, wallet, request, transaction, signer,
-coordinator address, feed capability or approval action. Opening the alert
-starts the normal foreground poller; all request facts are then obtained from
-the authenticated public feed. The app registers with APNs only after
-notification authorization. A release deployment still needs an APNs provider
-to associate the resulting device token with its opaque wake-up registration;
-APNs credentials never belong in the client.
+coordinator address, feed capability or approval action. Opening an alert brings
+the app to the foreground, where the normal poller reads signed public events.
+Users unlock the wallet to review the request itself.
 
 Android and iOS use `workmanager` with top-level Dart dispatchers retained by
 callback handle. The iOS worker carries no feed credentials in its input. Its
@@ -517,20 +531,20 @@ The behavior described above is defined primarily in:
 - `lib/controllers/wallet_controller_sync.dart`
 - `lib/models/group_transition.dart`
 - `lib/models/roast_signing_operation.dart`
-- `lib/services/roast_runtime_manager.dart`
-- `lib/services/roast_runtime_rooms.dart`
-- `lib/services/roast_runtime_signing_mapper.dart`
+- `lib/services/roast/roast_runtime_manager.dart`
+- `lib/services/roast/roast_runtime_rooms.dart`
+- `lib/services/roast/roast_runtime_signing_mapper.dart`
 - `lib/services/android_public_feed_work.dart`
 - `lib/services/public_feed_notifications.dart`
 - `lib/services/public_feed_poller.dart`
 - `lib/storage/public_feed_store.dart`
 - `lib/storage/roast_storage.dart`
-- [Noosphere 0.5.0](https://github.com/peerchemist/noosphere/tree/0.5.0):
-  `packages/noosphere_protocol/spec/CBOR_WIRE.cddl`,
-  `packages/noosphere_protocol/lib/src/wire/cbor_codec.dart`,
-  `packages/noosphere_protocol/lib/src/wire/messages.dart`,
-  `packages/noosphere_protocol/lib/src/wire/framing.dart`,
-  `packages/noosphere_protocol/lib/api/`,
-  `packages/noosphere_client/lib/src/iroh/`,
-  `packages/noosphere_server/lib/src/iroh/`, and
-  `packages/noosphere_server/lib/src/server/`
+- [Noosphere 0.7.5](https://github.com/peerchemist/noosphere/tree/0.7.5)
+  - `packages/noosphere_protocol/spec/CBOR_WIRE.cddl`
+  - `packages/noosphere_protocol/lib/src/wire/cbor_codec.dart`
+  - `packages/noosphere_protocol/lib/src/wire/messages.dart`
+  - `packages/noosphere_protocol/lib/src/wire/framing.dart`
+  - `packages/noosphere_protocol/lib/api/`
+  - `packages/noosphere_client/lib/src/iroh/`
+  - `packages/noosphere_server/lib/src/iroh/`
+  - `packages/noosphere_server/lib/src/server/`
