@@ -2,7 +2,7 @@ name: sygnature_ng
 description: "A cross-platform ROAST-native light cryptocoin wallet."
 publish_to: 'none'
 
-version: 0.9.77+64
+version: 0.9.78+65
 
 environment:
   sdk: ^3.14.0
