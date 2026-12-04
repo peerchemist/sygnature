@@ -486,21 +486,21 @@ packages:
     source: hosted
     version: "0.20.3"
   iroh_flutter:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
       name: iroh_flutter
-      sha256: "22f2bfe220b7a41987d997a21d3fff33d1d48f59e46c3f1d2826501487f253bb"
+      sha256: "269a6ea9b51284d56deecb0a9ce17512570dba305c9aee15a01e1042534a64de"
       url: "https://pub.dev"
     source: hosted
-    version: "1.5.0"
+    version: "1.6.0"
   iroh_quic:
     dependency: "direct main"
     description:
       name: iroh_quic
-      sha256: c79bcf630081fce735e2518e0b9ea6b9bdf5caa27fe878e003f01ab1867ecbd1
+      sha256: "2223ed889e3ad6e5345bf5b555b5a62e22b69b52594ea6e782876186defe858b"
       url: "https://pub.dev"
     source: hosted
-    version: "1.5.0"
+    version: "1.6.0"
   isolate_channel:
     dependency: transitive
     description:
@@ -665,17 +665,17 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/noosphere_client"
-      ref: "0.7.2"
-      resolved-ref: "33318433a4fb10ca632066b8f5c4eef235048749"
+      ref: "0.7.3"
+      resolved-ref: "7094d0f04b7ccbcc57bab7a6837f79e5fe7a368e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.2"
+    version: "0.7.3"
   noosphere_flutter:
     dependency: "direct main"
     description:
       path: "packages/noosphere_flutter"
-      ref: "0.7.2"
-      resolved-ref: "33318433a4fb10ca632066b8f5c4eef235048749"
+      ref: "0.7.3"
+      resolved-ref: "7094d0f04b7ccbcc57bab7a6837f79e5fe7a368e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
     version: "0.7.2"
@@ -683,8 +683,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/noosphere_protocol"
-      ref: "0.7.2"
-      resolved-ref: "33318433a4fb10ca632066b8f5c4eef235048749"
+      ref: "0.7.3"
+      resolved-ref: "7094d0f04b7ccbcc57bab7a6837f79e5fe7a368e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
     version: "0.7.2"
@@ -692,8 +692,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/noosphere_server"
-      ref: "0.7.2"
-      resolved-ref: "33318433a4fb10ca632066b8f5c4eef235048749"
+      ref: "0.7.3"
+      resolved-ref: "7094d0f04b7ccbcc57bab7a6837f79e5fe7a368e"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
     version: "0.7.2"
