@@ -260,7 +260,7 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
   }
 
   RoastRuntimeSnapshot _enrollingRoomSnapshot(
-    WorkerCoordinatorAddress coordinator,
+    RoastCoordinatorAddress coordinator,
   ) => RoastRuntimeSnapshot(
     roomEnrolling: true,
     connected: false,
@@ -319,7 +319,7 @@ extension _RoastRoomRuntime on RoastRuntimeManager {
       },
     );
     _roomServers[setup.id] = server;
-    await _configureHostedFeed(setup.groupId, server.address);
+    await _configureFeed(setup.groupId, server.address, hosted: true);
     unawaited(_serveRoomServer(setup.id, server));
     _roomSubscriptions[setup.id] = rooms.snapshots.listen(
       (room) => _onRoomSnapshot(setup.id, room),

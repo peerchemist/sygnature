@@ -30,8 +30,6 @@ part 'roast_runtime_rooms.dart';
 part 'roast_runtime_dkg.dart';
 part 'roast_runtime_signing_mapper.dart';
 
-enum _ExistingDkgResolution { none, resumed, cancelled }
-
 typedef WalletSeedProvider = FutureOr<Uint8List> Function();
 
 /// Backoff for restarting a room coordinator whose serve loop exited
@@ -60,7 +58,7 @@ final class RoastRuntimeManager(
   final Duration _signingSyncInterval = signingSyncInterval;
   final StreamController<RoastRuntimeEvent> _events =
       StreamController<RoastRuntimeEvent>.broadcast();
-  final Map<String, WorkerDkgStatus> _dkgProposals = {};
+  final Map<String, Map<String, WorkerDkgStatus>> _dkgProposals = {};
   final Map<String, RoastSigningRequestState> _signingStates = {};
   final Map<String, RoastSetup> _setups = {};
   final Map<String, String> _emittedGroupKeys = {};
@@ -88,10 +86,8 @@ final class RoastRuntimeManager(
   final Set<Future<void>> _backgroundTasks = {};
   bool _backupPaused = false;
 
-  static String _scope(String subsystem, String setupId) {
-    final shortId = setupId.length <= 8 ? setupId : setupId.substring(0, 8);
-    return '[$subsystem $shortId]';
-  }
+  static String _scope(String subsystem, String setupId) =>
+      '[$subsystem ${_shortId(setupId)}]';
 
   static String _irohScope(String setupId) => _scope('IROH', setupId);
   static String _noosphereScope(String setupId) => _scope('NOOSPHERE', setupId);
@@ -133,16 +129,9 @@ final class RoastRuntimeManager(
     await _workerEvents?.cancel();
     _workerEvents = null;
     final worker = await _startWorker();
-    _serverSetups.clear();
-    _signerSetups.clear();
-    _workerSetups.clear();
-    _dkgProposals.clear();
-    _signerRecoveryTimes.clear();
-    for (final timer in _keyReadinessTimers.values) {
-      timer.cancel();
-    }
-    _keyReadinessTimers.clear();
-    _cancelSigningSyncTimers();
+    _clearWorkerSetupState();
+    _cancelTimers(_keyReadinessTimers);
+    _cancelTimers(_signingSyncTimers);
     _worker = worker;
     _workerEvents = worker.events.listen(
       _onWorkerEvent,
@@ -202,18 +191,14 @@ final class RoastRuntimeManager(
     if (_backupPaused) {
       return Future.error(StateError('ROAST is paused for wallet backup.'));
     }
-    final pending = _setupStarts[setup.id];
-    if (pending != null) return pending;
-    final starting = _startSetupNow(
-      setup,
-      publishDkgs: publishDkgs,
-      reconnect: reconnect,
-    );
-    final result = starting.whenComplete(() {
-      _setupStarts.remove(setup.id);
-    });
-    _setupStarts[setup.id] = result;
-    return result;
+    return _setupStarts[setup.id] ??=
+        _startSetupNow(
+          setup,
+          publishDkgs: publishDkgs,
+          reconnect: reconnect,
+        ).whenComplete(() {
+          _setupStarts.remove(setup.id);
+        });
   }
 
   Future<RoastRuntimeSnapshot> _startSetupNow(
@@ -233,8 +218,7 @@ final class RoastRuntimeManager(
       throw StateError('The stored ROAST group fingerprint does not match.');
     }
 
-    NoosphereWorkerSnapshot? serverSnapshot;
-    WorkerCoordinatorAddress? roomCoordinator;
+    RoastCoordinatorAddress? roomCoordinator;
     if (setup.role == RoastSetupRole.host && setup.usesRoomEnrollment) {
       final server = await _ensureRoomServer(setup);
       final room = await server.getRoom(setup.groupId);
@@ -247,10 +231,67 @@ final class RoastRuntimeManager(
       }
     }
     final worker = await _ensureWorker();
-    if (setup.role == RoastSetupRole.host &&
-        !setup.usesRoomEnrollment &&
-        !_serverSetups.contains(setup.id)) {
-      serverSnapshot = await _startWorkerSetup(
+    final serverCoordinator = await _startEmbeddedCoordinator(
+      worker,
+      setup,
+      group,
+      persistence,
+    );
+    final embeddedCoordinator = roomCoordinator ?? serverCoordinator;
+    final savedCoordinator = _savedCoordinator(setup);
+    final coordinator = setup.role == RoastSetupRole.host
+        ? embeddedCoordinator ?? savedCoordinator
+        : savedCoordinator ?? embeddedCoordinator;
+    if (coordinator == null) {
+      throw StateError('The coordinator did not publish an Iroh identity.');
+    }
+    final address = _endpointAddress(coordinator);
+    await _configureFeed(
+      setup.groupId,
+      address,
+      hosted: setup.role == RoastSetupRole.host,
+    );
+    _signerCoordinators[setup.id] = coordinator;
+    final privateKey = ECPrivateKey.fromHex(
+      setup.localParticipantPrivateKeyHex,
+    );
+    final snapshot = await _startSigner(
+      worker,
+      setup,
+      ClientNodeOptions(
+        clientConfig: ClientConfig(
+          group: group,
+          id: Identifier.fromHex(setup.localParticipant.identifierHex),
+        ),
+        bootstrapAddress: address,
+        pinnedServerId: address.id,
+        storage: persistence.clientStorage(setup.id),
+        getPrivateKey: (_) async => privateKey,
+        persistDkgSecret: persistence.dkgSecretStorage(setup.id).write,
+      ),
+      reconnect: reconnect,
+    );
+    final reconciled = await _reconcileDkgSecrets(worker, setup, snapshot);
+    final signerStarted = _signerSetups.add(setup.id);
+    if (reconciled.connected && reconciled.signerRunning) {
+      if (signerStarted) _signingStates[setup.id]?.replay();
+      _startSigningSync(setup.id);
+    }
+    AppLogger.info('${_irohScope(setup.id)} Signer transport connected');
+    return _snapshot(reconciled, setup, publishDkgs: publishDkgs);
+  }
+
+  Future<RoastCoordinatorAddress?> _startEmbeddedCoordinator(
+    NoosphereWorker worker,
+    RoastSetup setup,
+    GroupConfig group,
+    RoastPersistence persistence,
+  ) async {
+    final NoosphereWorkerSnapshot snapshot;
+    if (_serverSetups.contains(setup.id)) {
+      snapshot = await worker.snapshot(setup.id);
+    } else if (setup.role == RoastSetupRole.host && !setup.usesRoomEnrollment) {
+      snapshot = await _startWorkerSetup(
         worker,
         setupId: setup.id,
         server: EmbeddedServerOptions(
@@ -264,57 +305,25 @@ final class RoastRuntimeManager(
       );
       _serverSetups.add(setup.id);
       AppLogger.info('${_irohScope(setup.id)} Coordinator started');
-    } else if (_serverSetups.contains(setup.id)) {
-      serverSnapshot = await worker.snapshot(setup.id);
-    }
-
-    final embeddedCoordinator = roomCoordinator ?? serverSnapshot?.coordinator;
-    final selectedCoordinator =
-        setup.role == RoastSetupRole.host && embeddedCoordinator != null
-        ? RoastCoordinatorAddress(
-            id: embeddedCoordinator.id,
-            relayUrls: embeddedCoordinator.relayUrls,
-            ipAddrs: embeddedCoordinator.ipAddrs,
-          )
-        : setup.coordinatorId == null
-        ? embeddedCoordinator == null
-              ? null
-              : RoastCoordinatorAddress(
-                  id: embeddedCoordinator.id,
-                  relayUrls: embeddedCoordinator.relayUrls,
-                  ipAddrs: embeddedCoordinator.ipAddrs,
-                )
-        : RoastCoordinatorAddress(
-            id: setup.coordinatorId!,
-            relayUrls: setup.coordinatorRelayUrls,
-            ipAddrs: setup.coordinatorIpAddrs,
-          );
-    if (selectedCoordinator == null) {
-      throw StateError('The coordinator did not publish an Iroh identity.');
-    }
-    final address = _endpointAddress(selectedCoordinator);
-    final pinnedId = address.id;
-    if (setup.role == RoastSetupRole.host) {
-      await _configureHostedFeed(setup.groupId, address);
     } else {
-      await _configureMemberFeed(setup.groupId, address);
+      return null;
     }
-    _signerCoordinators[setup.id] = selectedCoordinator;
-    final privateKey = ECPrivateKey.fromHex(
-      setup.localParticipantPrivateKeyHex,
-    );
-    final clientOptions = ClientNodeOptions(
-      clientConfig: ClientConfig(
-        group: group,
-        id: Identifier.fromHex(setup.localParticipant.identifierHex),
-      ),
-      bootstrapAddress: address,
-      pinnedServerId: pinnedId,
-      storage: persistence.clientStorage(setup.id),
-      getPrivateKey: (_) async => privateKey,
-      persistDkgSecret: persistence.dkgSecretStorage(setup.id).write,
-    );
-    late NoosphereWorkerSnapshot snapshot;
+    final coordinator = snapshot.coordinator;
+    return coordinator == null
+        ? null
+        : RoastCoordinatorAddress(
+            id: coordinator.id,
+            relayUrls: coordinator.relayUrls,
+            ipAddrs: coordinator.ipAddrs,
+          );
+  }
+
+  Future<NoosphereWorkerSnapshot> _startSigner(
+    NoosphereWorker worker,
+    RoastSetup setup,
+    ClientNodeOptions options, {
+    required bool reconnect,
+  }) async {
     final startingSigner = reconnect || !_signerSetups.contains(setup.id);
     final elapsed = Stopwatch()..start();
     try {
@@ -325,13 +334,19 @@ final class RoastRuntimeManager(
         _signerSetups.remove(setup.id);
         if (!_serverSetups.contains(setup.id)) _workerSetups.remove(setup.id);
       }
-      snapshot = _signerSetups.contains(setup.id)
+      final snapshot = _signerSetups.contains(setup.id)
           ? await worker.snapshot(setup.id)
-          : await _startWorkerSetup(
-              worker,
-              setupId: setup.id,
-              client: clientOptions.withCoordinator(address),
-            );
+          : await _startWorkerSetup(worker, setupId: setup.id, client: options);
+      if (startingSigner) {
+        unawaited(
+          AppDiagnostics.recordRoastConnection(
+            stage: 'signerStartup',
+            elapsed: elapsed.elapsed,
+            succeeded: snapshot.connected && snapshot.signerRunning,
+          ),
+        );
+      }
+      return snapshot;
     } on Object catch (error) {
       final workerError = error is NoosphereWorkerException ? error : null;
       final reason = workerError == null
@@ -360,23 +375,6 @@ final class RoastRuntimeManager(
       );
       rethrow;
     }
-    if (startingSigner) {
-      unawaited(
-        AppDiagnostics.recordRoastConnection(
-          stage: 'signerStartup',
-          elapsed: elapsed.elapsed,
-          succeeded: snapshot.connected && snapshot.signerRunning,
-        ),
-      );
-    }
-    snapshot = await _reconcileDkgSecrets(worker, setup, snapshot);
-    final signerStarted = _signerSetups.add(setup.id);
-    if (snapshot.connected && snapshot.signerRunning) {
-      if (signerStarted) _signingStates[setup.id]?.replay();
-      _startSigningSync(setup.id);
-    }
-    AppLogger.info('${_irohScope(setup.id)} Signer transport connected');
-    return _snapshot(snapshot, setup, publishDkgs: publishDkgs);
   }
 
   Future<NoosphereWorkerSnapshot> _startWorkerSetup(
@@ -414,23 +412,16 @@ final class RoastRuntimeManager(
       throw StateError('The ROAST signer is not running.');
     }
     try {
+      final address = _endpointAddress(newCoordinator);
       final snapshot = await worker.switchCoordinator(
         setup.id,
-        newCoordinator: _endpointAddress(newCoordinator),
+        newCoordinator: address,
         persist: (_) async {
           await persist(newCoordinator);
-          _signerCoordinators[setup.id] = newCoordinator;
-          _setups[setup.id] = setup.copyWith(
-            coordinatorId: newCoordinator.id,
-            coordinatorRelayUrls: newCoordinator.relayUrls,
-            coordinatorIpAddrs: newCoordinator.ipAddrs,
-          );
+          _rememberCoordinator(setup, newCoordinator);
         },
       );
-      await _configureMemberFeed(
-        setup.groupId,
-        _endpointAddress(newCoordinator),
-      );
+      await _configureFeed(setup.groupId, address, hosted: false);
       _signerSetups.add(setup.id);
       return await _snapshot(snapshot, _setups[setup.id] ?? setup);
     } on NoosphereWorkerException catch (error, stackTrace) {
@@ -465,14 +456,21 @@ final class RoastRuntimeManager(
     }
     final address = _endpointAddress(coordinator);
     await worker.updateSignerAddress(setup.id, address);
-    await _configureMemberFeed(setup.groupId, address);
+    await _configureFeed(setup.groupId, address, hosted: false);
+    _rememberCoordinator(setup, coordinator);
+    return _snapshot(await worker.snapshot(setup.id), _setups[setup.id]!);
+  }
+
+  void _rememberCoordinator(
+    RoastSetup setup,
+    RoastCoordinatorAddress coordinator,
+  ) {
     _signerCoordinators[setup.id] = coordinator;
     _setups[setup.id] = setup.copyWith(
       coordinatorId: coordinator.id,
       coordinatorRelayUrls: coordinator.relayUrls,
       coordinatorIpAddrs: coordinator.ipAddrs,
     );
-    return _snapshot(await worker.snapshot(setup.id), _setups[setup.id]!);
   }
 
   @override
@@ -485,10 +483,12 @@ final class RoastRuntimeManager(
   Future<RoomSnapshot> joinRoom(RoastSetup setup, NoosphereRoomInvite invite) =>
       _joinRoom(setup, invite);
 
-  static WorkerCoordinatorAddress _coordinator(EndpointAddr address) =>
-      WorkerCoordinatorAddress(
+  static RoastCoordinatorAddress _coordinator(EndpointAddr address) =>
+      RoastCoordinatorAddress(
         id: address.id.toZ32(),
-        relayUrls: [for (final relay in address.relayUrls) relay.value],
+        relayUrls: List.unmodifiable(
+          address.relayUrls.map((relay) => relay.value),
+        ),
         ipAddrs: address.ipAddrs,
       );
 
@@ -512,17 +512,21 @@ final class RoastRuntimeManager(
           );
   }
 
-  Future<void> _configureHostedFeed(
+  Future<void> _configureFeed(
     String groupId,
-    EndpointAddr address,
-  ) async {
+    EndpointAddr address, {
+    required bool hosted,
+  }) async {
     try {
       final store = await publicFeedStore;
-      final id = await store?.enabledHostId(groupId);
-      if (store == null ||
-          id == null ||
-          !await store.hostPollingEnabled(groupId)) {
-        return;
+      if (store == null) return;
+      final String id;
+      if (hosted) {
+        final hostId = await store.enabledHostId(groupId);
+        if (hostId == null || !await store.hostPollingEnabled(groupId)) return;
+        id = hostId;
+      } else {
+        id = await publicFeedIdForGroup(groupId);
       }
       await store.bindFeedFromSetup(
         groupId: groupId,
@@ -531,26 +535,7 @@ final class RoastRuntimeManager(
         feedId: id,
       );
     } on Object {
-      // Notification bookkeeping cannot interrupt a started coordinator.
-      AppLogger.warn('Unable to save public feed notification settings.');
-    }
-  }
-
-  Future<void> _configureMemberFeed(
-    String groupId,
-    EndpointAddr address,
-  ) async {
-    try {
-      final store = await publicFeedStore;
-      if (store == null) return;
-      await store.bindFeedFromSetup(
-        groupId: groupId,
-        address: base64UrlEncode(address.encode()),
-        pin: address.id.toZ32(),
-        feedId: await publicFeedIdForGroup(groupId),
-      );
-    } on Object {
-      // Notification bookkeeping cannot interrupt signer startup.
+      // Notification bookkeeping is best effort.
       AppLogger.warn('Unable to save public feed notification settings.');
     }
   }
@@ -733,10 +718,7 @@ final class RoastRuntimeManager(
 
   @override
   Future<void> acceptSignatures(String setupId, String requestIdHex) async {
-    final request = _signingStates[setupId]?[requestIdHex];
-    if (request == null || request.status != 'waiting') {
-      throw StateError('The signing request is no longer available.');
-    }
+    final request = _waitingSigningRequest(setupId, requestIdHex);
     AppLogger.info(
       '${_roastScope(setupId)} Accepting signing request '
       '${_shortId(requestIdHex)}',
@@ -746,15 +728,20 @@ final class RoastRuntimeManager(
 
   @override
   Future<void> rejectSignatures(String setupId, String requestIdHex) async {
-    final request = _signingStates[setupId]?[requestIdHex];
-    if (request == null || request.status != 'waiting') {
-      throw StateError('The signing request is no longer available.');
-    }
+    final request = _waitingSigningRequest(setupId, requestIdHex);
     AppLogger.info(
       '${_roastScope(setupId)} Rejecting signing request '
       '${_shortId(requestIdHex)}',
     );
     await (await _ensureWorker()).rejectSignatures(setupId, request);
+  }
+
+  WorkerSigningRequest _waitingSigningRequest(String setupId, String id) {
+    if (_signingStates[setupId]?[id] case final request?
+        when request.status == 'waiting') {
+      return request;
+    }
+    throw StateError('The signing request is no longer available.');
   }
 
   @override
@@ -803,10 +790,9 @@ final class RoastRuntimeManager(
     _setups.remove(setupId);
     _emittedGroupKeys.remove(setupId);
     _signerCoordinators.remove(setupId);
-    _dkgProposals.removeWhere((key, _) => key.startsWith('$setupId:'));
+    _dkgProposals.remove(setupId);
     _signingStates.remove(setupId);
     _refreshAgain.remove(setupId);
-    _keyReadinessTimers.remove(setupId)?.cancel();
     await _roomSubscriptions.remove(setupId)?.cancel();
     await _roomServers.remove(setupId)?.close();
     _freezingRooms.remove(setupId);
@@ -846,10 +832,7 @@ final class RoastRuntimeManager(
     _backupPaused = true;
     final restart = <RoastSetup>[];
     try {
-      for (final timer in _keyReadinessTimers.values) {
-        timer.cancel();
-      }
-      _keyReadinessTimers.clear();
+      _cancelTimers(_keyReadinessTimers);
       // Starts already underway may still register roles. New starts and
       // timer retries are blocked until the snapshot is complete.
       for (final starting in _setupStarts.values.toList()) {
@@ -916,9 +899,8 @@ final class RoastRuntimeManager(
 
   void _onWorkerEvent(NoosphereWorkerEvent event) {
     if (_events.isClosed) return;
-    if (!_setups.containsKey(event.setupId)) {
-      // Late failures (e.g. 'serve'/'serverAddress' during shutdown) arrive
-      // after the setup was removed; record them instead of dropping them.
+    final setup = _setups[event.setupId];
+    if (setup == null) {
       final detail = switch (event) {
         WorkerFailureEvent() =>
           ' operation=${event.operation} interrupted=${event.interrupted}',
@@ -939,128 +921,13 @@ final class RoastRuntimeManager(
         _emitSnapshot(event.snapshot);
         _runBackground(_rememberExpectedKeySafely(event.snapshot));
       case WorkerDkgEvent():
-        final proposalHex = bytesToHex(event.status.proposalBytes);
-        AppLogger.info(
-          '${_roastScope(event.setupId)} DKG ${_shortId(proposalHex)} '
-          'stage=${event.status.stage}, rejected=${event.rejected}',
-          error: event.failure,
-        );
-        _dkgProposals['${event.setupId}:$proposalHex'] = event.status;
-        if (event.rejected) {
-          _runBackground(_deleteDkgSecret(event.setupId, event.status.name));
-        }
-        _events.add(
-          RoastRuntimeDkgEvent(
-            event.setupId,
-            proposalHex: proposalHex,
-            name: event.status.name,
-            threshold: event.status.threshold,
-            creator: event.status.creator,
-            expiry: event.status.expiry,
-            description: event.status.description,
-            stage: event.status.stage,
-            rejected: event.rejected,
-            canResume: event.status.canResume,
-            completedParticipantIds: event.status.completedParticipants,
-            failure: event.failure,
-          ),
-        );
+        _onDkgEvent(event);
       case WorkerKeyUpdatedEvent():
         AppLogger.info('${_roastScope(event.setupId)} Group key updated');
         _runBackground(_deleteDkgSecret(event.setupId, event.key.name));
         _runBackground(_refresh(event.setupId));
       case WorkerFailureEvent():
-        _signingState(event.setupId).invalidateSnapshots();
-        if (event.operation == 'serve') _serverSetups.remove(event.setupId);
-        final setup = _setups[event.setupId]!;
-        final signerRetrying =
-            event.operation == 'reconnect' ||
-            event.operation == 'session' &&
-                (setup.role == RoastSetupRole.member ||
-                    setup.usesRoomEnrollment);
-        final recoveryTime = signerRetrying
-            ? _signerRecoveryTimes.putIfAbsent(
-                event.setupId,
-                () => Stopwatch()..start(),
-              )
-            : null;
-        final operation = switch (event.operation) {
-          'signatures' => RoastRuntimeOperation.signatures,
-          'dkg' => RoastRuntimeOperation.dkg,
-          'reconnect' ||
-          'session' ||
-          'serverAddress' ||
-          'serve' => RoastRuntimeOperation.connection,
-          'worker' => RoastRuntimeOperation.worker,
-          _ => RoastRuntimeOperation.unknown,
-        };
-        final connectionReason =
-            event.operation == 'session' || event.operation == 'reconnect'
-            ? _signerConnectionReason(event.message)
-            : null;
-        final message = switch (operation) {
-          RoastRuntimeOperation.signatures =>
-            'The ROAST signing operation failed.',
-          RoastRuntimeOperation.dkg =>
-            'The ROAST key creation operation failed.',
-          RoastRuntimeOperation.connection
-              when event.operation == 'serve' ||
-                  event.operation == 'serverAddress' =>
-            'The ROAST coordinator disconnected from the Iroh network. '
-                'Reconnect to restart it.',
-          RoastRuntimeOperation.connection
-              when event.operation == 'reconnect' =>
-            switch (connectionReason) {
-              'timeout' => 'Reconnecting to the coordinator timed out. Retrying automatically.',
-              'coordinatorUnreachable' =>
-                'Could not reach the coordinator over Iroh. Check that both '
-                    'devices are online. Retrying automatically.',
-              'coordinatorIdentityMismatch' =>
-                'The coordinator identity does not match the saved identity. '
-                    'Verify the coordinator with the host.',
-              'walletUnavailable' =>
-                'The coordinator responded, but this shared wallet is not '
-                    'available there. Check that enrollment is complete.',
-              'protocolError' =>
-                'The coordinator connection did not complete the ROAST login. '
-                    'Check that the coordinator is serving this wallet.',
-              _ =>
-                'Could not restore the signer session. Retrying automatically.',
-            },
-          RoastRuntimeOperation.connection =>
-            'The Iroh connection was interrupted during the signer session. '
-                'Trying to reconnect.',
-          RoastRuntimeOperation.worker when event.interrupted =>
-            'The ROAST service stopped. Restart Sygnature to reconnect.',
-          RoastRuntimeOperation.worker => 'The ROAST worker failed.',
-          _ => 'The ROAST operation failed.',
-        };
-        AppLogger.error(
-          '${_noosphereScope(event.setupId)} Worker ${operation.name} '
-          'operation failed',
-        );
-        unawaited(
-          AppDiagnostics.record(
-            AppDiagnosticEvent.roastFailure,
-            details: {
-              'operation': operation.name,
-              'workerOperation': event.operation,
-              'interrupted': event.interrupted,
-              'reason': ?connectionReason,
-              'recoveryElapsedMilliseconds': ?recoveryTime?.elapsedMilliseconds,
-            },
-          ),
-        );
-        _events.add(
-          RoastRuntimeFailureEvent(
-            event.setupId,
-            message: message,
-            interrupted: event.interrupted,
-            operation: operation,
-            signerRetrying: signerRetrying,
-          ),
-        );
-        _runBackground(_refresh(event.setupId));
+        _onWorkerFailure(event, setup);
       case WorkerParticipantEvent():
         AppLogger.info(
           '${_irohScope(event.setupId)} Participant is '
@@ -1101,21 +968,109 @@ final class RoastRuntimeManager(
         _signingState(event.setupId)
             .cancel(bytesToHex(event.requestId), event.expiresAt);
       case WorkerSigningResultEvent():
-        _signingState(event.setupId).complete(bytesToHex(event.requestId));
+        final requestIdHex = bytesToHex(event.requestId);
+        _signingState(event.setupId).complete(requestIdHex);
         AppLogger.info(
           '${_roastScope(event.setupId)} Signing completed for '
-          '${_shortId(bytesToHex(event.requestId))}; '
+          '${_shortId(requestIdHex)}; '
           '${event.signatures.length} signatures',
         );
-        _runBackground(_persistAndEmitSigningResult(event));
+        _runBackground(_persistAndEmitSigningResult(event, requestIdHex));
     }
+  }
+
+  void _onWorkerFailure(WorkerFailureEvent event, RoastSetup setup) {
+    _signingState(event.setupId).invalidateSnapshots();
+    if (event.operation == 'serve') _serverSetups.remove(event.setupId);
+    final signerRetrying =
+        event.operation == 'reconnect' ||
+        event.operation == 'session' &&
+            (setup.role == RoastSetupRole.member || setup.usesRoomEnrollment);
+    final recoveryTime = signerRetrying
+        ? _signerRecoveryTimes.putIfAbsent(
+            event.setupId,
+            () => Stopwatch()..start(),
+          )
+        : null;
+    final operation = switch (event.operation) {
+      'signatures' => RoastRuntimeOperation.signatures,
+      'dkg' => RoastRuntimeOperation.dkg,
+      'reconnect' ||
+      'session' ||
+      'serverAddress' ||
+      'serve' => RoastRuntimeOperation.connection,
+      'worker' => RoastRuntimeOperation.worker,
+      _ => RoastRuntimeOperation.unknown,
+    };
+    final connectionReason =
+        event.operation == 'session' || event.operation == 'reconnect'
+        ? _signerConnectionReason(event.message)
+        : null;
+    final message = switch (operation) {
+      RoastRuntimeOperation.signatures => 'The ROAST signing operation failed.',
+      RoastRuntimeOperation.dkg => 'The ROAST key creation operation failed.',
+      RoastRuntimeOperation.connection
+          when event.operation == 'serve' ||
+              event.operation == 'serverAddress' =>
+        'The ROAST coordinator disconnected from the Iroh network. '
+            'Reconnect to restart it.',
+      RoastRuntimeOperation.connection when event.operation == 'reconnect' =>
+        switch (connectionReason) {
+          'timeout' => 'Reconnecting to the coordinator timed out. Retrying automatically.',
+          'coordinatorUnreachable' =>
+            'Could not reach the coordinator over Iroh. Check that both '
+                'devices are online. Retrying automatically.',
+          'coordinatorIdentityMismatch' =>
+            'The coordinator identity does not match the saved identity. '
+                'Verify the coordinator with the host.',
+          'walletUnavailable' =>
+            'The coordinator responded, but this shared wallet is not '
+                'available there. Check that enrollment is complete.',
+          'protocolError' =>
+            'The coordinator connection did not complete the ROAST login. '
+                'Check that the coordinator is serving this wallet.',
+          _ => 'Could not restore the signer session. Retrying automatically.',
+        },
+      RoastRuntimeOperation.connection =>
+        'The Iroh connection was interrupted during the signer session. '
+            'Trying to reconnect.',
+      RoastRuntimeOperation.worker when event.interrupted =>
+        'The ROAST service stopped. Restart Sygnature to reconnect.',
+      RoastRuntimeOperation.worker => 'The ROAST worker failed.',
+      _ => 'The ROAST operation failed.',
+    };
+    AppLogger.error(
+      '${_noosphereScope(event.setupId)} Worker ${operation.name} '
+      'operation failed',
+    );
+    unawaited(
+      AppDiagnostics.record(
+        AppDiagnosticEvent.roastFailure,
+        details: {
+          'operation': operation.name,
+          'workerOperation': event.operation,
+          'interrupted': event.interrupted,
+          'reason': ?connectionReason,
+          'recoveryElapsedMilliseconds': ?recoveryTime?.elapsedMilliseconds,
+        },
+      ),
+    );
+    _events.add(
+      RoastRuntimeFailureEvent(
+        event.setupId,
+        message: message,
+        interrupted: event.interrupted,
+        operation: operation,
+        signerRetrying: signerRetrying,
+      ),
+    );
+    _runBackground(_refresh(event.setupId));
   }
 
   Future<void> _persistAndEmitSigningResult(
     WorkerSigningResultEvent event,
+    String requestIdHex,
   ) async {
-    final requestIdHex = bytesToHex(event.requestId);
-    final proposalHex = bytesToHex(event.proposalBytes);
     final setup = _setups[event.setupId];
     try {
       if (event.decodeProposal().metadata is MessageSignatureMetadata) {
@@ -1137,6 +1092,7 @@ final class RoastRuntimeManager(
         }
         return;
       }
+      final proposalHex = bytesToHex(event.proposalBytes);
       if (setup != null &&
           event.creator == setup.localParticipant.identifierHex) {
         await _persistenceFactory.recordSigningResult(
@@ -1214,11 +1170,11 @@ final class RoastRuntimeManager(
     }
   }
 
-  void _cancelSigningSyncTimers() {
-    for (final timer in _signingSyncTimers.values) {
+  static void _cancelTimers(Map<String, Timer> timers) {
+    for (final timer in timers.values) {
       timer.cancel();
     }
-    _signingSyncTimers.clear();
+    timers.clear();
   }
 
   Future<void> _refresh(String setupId) {
@@ -1244,21 +1200,18 @@ final class RoastRuntimeManager(
     final worker = _worker;
     final setup = _setups[setupId];
     if (worker == null || worker.isClosed || setup == null) return;
+    bool isCurrent() =>
+        !_events.isClosed &&
+        identical(worker, _worker) &&
+        identical(setup, _setups[setupId]);
+
     final signingState = _signingState(setupId);
     final signingRevision = signingState.revision;
     try {
       var snapshot = await worker.snapshot(setupId);
-      if (_events.isClosed ||
-          !identical(worker, _worker) ||
-          !identical(setup, _setups[setupId])) {
-        return;
-      }
+      if (!isCurrent()) return;
       snapshot = await _reconcileDkgSecrets(worker, setup, snapshot);
-      if (_events.isClosed ||
-          !identical(worker, _worker) ||
-          !identical(setup, _setups[setupId])) {
-        return;
-      }
+      if (!isCurrent()) return;
       if (!signingState.applySnapshot(
         snapshot,
         expectedRevision: signingRevision,
@@ -1270,11 +1223,7 @@ final class RoastRuntimeManager(
       _emitSnapshot(snapshot);
       await _rememberExpectedKeySafely(snapshot);
     } on Object catch (error, stackTrace) {
-      if (_events.isClosed ||
-          !identical(worker, _worker) ||
-          !identical(setup, _setups[setupId])) {
-        return;
-      }
+      if (!isCurrent()) return;
       AppLogger.error(
         '${_roastScope(setupId)} Unable to refresh worker state',
         error: error,
@@ -1302,57 +1251,34 @@ final class RoastRuntimeManager(
         error: error,
         stackTrace: stackTrace,
       );
-      if (!_events.isClosed) {
-        _events.add(
-          RoastRuntimeFailureEvent(
-            snapshot.setupId,
-            message: 'Unable to verify ROAST key readiness.',
-            interrupted: true,
-            operation: RoastRuntimeOperation.keyReadiness,
-          ),
-        );
-      }
+      _emitKeyReadinessFailure(
+        snapshot.setupId,
+        'Unable to verify ROAST key readiness.',
+      );
     }
   }
 
   Future<void> _rememberExpectedKey(NoosphereWorkerSnapshot snapshot) async {
     final setup = _setups[snapshot.setupId];
     if (setup == null) return;
-    final expectedDescription = roastKeyDescription(setup);
-    final keys = snapshot.keys
-        .where(
-          (key) =>
-              key.name == setup.keyName &&
-              key.description == expectedDescription,
-        )
-        .toList(growable: false);
+    final keys = _matchingKeys(snapshot, setup);
     if (keys.length > 1) {
-      _events.add(
-        RoastRuntimeFailureEvent(
-          snapshot.setupId,
-          message: 'Multiple local ROAST keys use the expected key name.',
-          interrupted: true,
-          operation: RoastRuntimeOperation.keyReadiness,
-        ),
+      _emitKeyReadinessFailure(
+        setup.id,
+        'Multiple local ROAST keys use the expected key name.',
       );
       return;
     }
-    if (keys.isEmpty ||
-        _emittedGroupKeys[snapshot.setupId] == keys.single.groupKeyHex) {
-      return;
-    }
-    final key = keys.single;
-    if (!await _hasAllKeyAcknowledgements(setup, key.groupKeyHex)) {
-      _scheduleKeyReadinessPoll(setup.id);
-      return;
-    }
+    final key = keys.singleOrNull;
+    if (key == null || _emittedGroupKeys[setup.id] == key.groupKeyHex) return;
+    if (!await _isKeyReady(setup, key)) return;
     if (_events.isClosed || !identical(setup, _setups[setup.id])) return;
     _keyReadinessTimers.remove(setup.id)?.cancel();
-    _emittedGroupKeys[snapshot.setupId] = key.groupKeyHex;
-    AppLogger.info('${_roastScope(snapshot.setupId)} Group key is ready');
+    _emittedGroupKeys[setup.id] = key.groupKeyHex;
+    AppLogger.info('${_roastScope(setup.id)} Group key is ready');
     _events.add(
       RoastRuntimeKeyEvent(
-        snapshot.setupId,
+        setup.id,
         groupKeyHex: key.groupKeyHex,
         keyName: key.name,
         description: key.description,
@@ -1361,78 +1287,54 @@ final class RoastRuntimeManager(
     _signingStates[setup.id]?.replay();
   }
 
-  Future<bool> _hasAllKeyAcknowledgements(
+  void _emitKeyReadinessFailure(String setupId, String message) {
+    if (_events.isClosed) return;
+    _events.add(
+      RoastRuntimeFailureEvent(
+        setupId,
+        message: message,
+        interrupted: true,
+        operation: RoastRuntimeOperation.keyReadiness,
+      ),
+    );
+  }
+
+  static List<WorkerKeyInfo> _matchingKeys(
+    NoosphereWorkerSnapshot snapshot,
     RoastSetup setup,
-    String groupKeyHex,
-  ) async {
+  ) {
+    final description = roastKeyDescription(setup);
+    return [
+      for (final key in snapshot.keys)
+        if (key.name == setup.keyName && key.description == description) key,
+    ];
+  }
+
+  Future<bool> _isKeyReady(RoastSetup setup, WorkerKeyInfo workerKey) async {
     final persistence = await _persistenceFactory.open();
     final keys = (await persistence.clientStorage(setup.id).loadState()).keys;
-    final matching = keys
-        .where(
-          (key) =>
-              key.name == setup.keyName &&
-              key.description == roastKeyDescription(setup) &&
-              key.groupKey.hex == groupKeyHex,
-        )
-        .toList(growable: false);
+    final matching = [
+      for (final key in keys)
+        if (key.name == workerKey.name &&
+            key.description == workerKey.description &&
+            key.groupKey.hex == workerKey.groupKeyHex)
+          key,
+    ];
     if (matching.length > 1) {
       throw StateError('Multiple persisted ROAST keys match this setup.');
     }
-    return (matching.singleOrNull?.acceptedAcks ?? 0) >= setup.participantCount;
+    final ready =
+        (matching.singleOrNull?.acceptedAcks ?? 0) >= setup.participantCount;
+    if (!ready) _scheduleKeyReadinessPoll(setup.id);
+    return ready;
   }
 
   void _scheduleKeyReadinessPoll(String setupId) {
     if (_backupPaused) return;
-    if (_keyReadinessTimers.containsKey(setupId)) return;
-    _keyReadinessTimers[setupId] = Timer.periodic(
+    _keyReadinessTimers[setupId] ??= Timer.periodic(
       const Duration(milliseconds: 500),
       (_) => _runBackground(_refresh(setupId)),
     );
-  }
-
-  void _rememberDkgs(NoosphereWorkerSnapshot snapshot) {
-    for (final proposal in snapshot.dkgs) {
-      final proposalHex = bytesToHex(proposal.proposalBytes);
-      final key = '${snapshot.setupId}:$proposalHex';
-      final previous = _dkgProposals[key];
-      if (previous != null &&
-          previous.name == proposal.name &&
-          previous.description == proposal.description &&
-          previous.threshold == proposal.threshold &&
-          previous.expiry == proposal.expiry &&
-          previous.creator == proposal.creator &&
-          previous.stage == proposal.stage &&
-          previous.canResume == proposal.canResume &&
-          listEquals(
-            previous.completedParticipants,
-            proposal.completedParticipants,
-          )) {
-        continue;
-      }
-      final participantCount = _setups[snapshot.setupId]?.participantCount;
-      AppLogger.info(
-        '${_roastScope(snapshot.setupId)} DKG ${_shortId(proposalHex)} '
-        'snapshot stage=${proposal.stage}, '
-        'completed=${proposal.completedParticipants.length}/'
-        '${participantCount ?? '?'}',
-      );
-      _dkgProposals[key] = proposal;
-      _events.add(
-        RoastRuntimeDkgEvent(
-          snapshot.setupId,
-          proposalHex: proposalHex,
-          name: proposal.name,
-          threshold: proposal.threshold,
-          creator: proposal.creator,
-          expiry: proposal.expiry,
-          description: proposal.description,
-          stage: proposal.stage,
-          rejected: false,
-          canResume: proposal.canResume,
-          completedParticipantIds: proposal.completedParticipants,
-        ),
-      );
-    }
   }
 
   RoastSigningRequestState _signingState(String setupId) =>
@@ -1482,13 +1384,7 @@ final class RoastRuntimeManager(
     // The worker publishes signer startup and replacement on its event
     // stream. Applying the command reply here could overwrite a live update.
     final coordinator = _selectedCoordinator(snapshot.setupId);
-    final matchingKeys = snapshot.keys
-        .where(
-          (key) =>
-              key.name == setup.keyName &&
-              key.description == roastKeyDescription(setup),
-        )
-        .toList(growable: false);
+    final matchingKeys = _matchingKeys(snapshot, setup);
     if (matchingKeys.length > 1) {
       throw StateError('Multiple local ROAST keys use the expected key name.');
     }
@@ -1497,13 +1393,9 @@ final class RoastRuntimeManager(
         .toList(growable: false);
     final matchingKey = matchingKeys.firstOrNull;
     final readyGroupKey =
-        matchingKey != null &&
-            await _hasAllKeyAcknowledgements(setup, matchingKey.groupKeyHex)
+        matchingKey != null && await _isKeyReady(setup, matchingKey)
         ? matchingKey.groupKeyHex
         : null;
-    if (matchingKey != null && readyGroupKey == null) {
-      _scheduleKeyReadinessPoll(setup.id);
-    }
     final matchingDkg = matchingDkgs.firstOrNull;
     return RoastRuntimeSnapshot(
       connected: snapshot.connected,
@@ -1526,33 +1418,16 @@ final class RoastRuntimeManager(
     );
   }
 
-  bool _dkgMatchesSetup(WorkerDkgStatus status, RoastSetup setup) {
-    final approved = _approvedDkgDetailsBySetup[setup.id];
-    return status.name == setup.keyName &&
-        status.threshold == setup.threshold &&
-        status.creator == setup.hostParticipantId &&
-        status.expiry.isAfter(DateTime.now()) &&
-        bytesEqual(
-          status.decodeProposal().groupFingerprint,
-          _group(setup).fingerprint,
-        ) &&
-        (approved == null
-            ? status.description == roastKeyDescription(setup)
-            : bytesEqual(status.proposalBytes, approved));
-  }
+  RoastCoordinatorAddress? _selectedCoordinator(String setupId) =>
+      _signerCoordinators[setupId] ?? _savedCoordinator(_setups[setupId]);
 
-  RoastCoordinatorAddress? _selectedCoordinator(String setupId) {
-    final selected = _signerCoordinators[setupId];
-    if (selected != null) return selected;
-    final setup = _setups[setupId];
-    final id = setup?.coordinatorId;
-    return id == null
-        ? null
-        : RoastCoordinatorAddress(
-            id: id,
-            relayUrls: setup!.coordinatorRelayUrls,
-            ipAddrs: setup.coordinatorIpAddrs,
-          );
+  static RoastCoordinatorAddress? _savedCoordinator(RoastSetup? setup) {
+    if (setup == null || setup.coordinatorId == null) return null;
+    return RoastCoordinatorAddress(
+      id: setup.coordinatorId!,
+      relayUrls: setup.coordinatorRelayUrls,
+      ipAddrs: setup.coordinatorIpAddrs,
+    );
   }
 
   static GroupConfig _group(RoastSetup setup) => GroupConfig(
@@ -1586,23 +1461,27 @@ final class RoastRuntimeManager(
     },
   );
 
+  void _clearWorkerSetupState() {
+    _serverSetups.clear();
+    _signerSetups.clear();
+    _workerSetups.clear();
+    _dkgProposals.clear();
+    _signerRecoveryTimes.clear();
+  }
+
   @override
   Future<void> close() async {
     AppLogger.info('[NOOSPHERE] Closing runtime');
-    _cancelSigningSyncTimers();
+    _cancelTimers(_signingSyncTimers);
     await _workerEvents?.cancel();
     _workerEvents = null;
     await _worker?.close();
     _worker = null;
+    _clearWorkerSetupState();
     _setups.clear();
     _emittedGroupKeys.clear();
-    _serverSetups.clear();
-    _signerSetups.clear();
-    _workerSetups.clear();
     _signerCoordinators.clear();
-    _dkgProposals.clear();
     _signingStates.clear();
-    _signerRecoveryTimes.clear();
     _refreshAgain.clear();
     for (final subscription in _roomSubscriptions.values) {
       await subscription.cancel();
@@ -1614,10 +1493,7 @@ final class RoastRuntimeManager(
       await server.close();
     }
     _freezingRooms.clear();
-    for (final timer in _keyReadinessTimers.values) {
-      timer.cancel();
-    }
-    _keyReadinessTimers.clear();
+    _cancelTimers(_keyReadinessTimers);
     _roomServerRestartAttempts.clear();
     await _events.close();
     AppLogger.info('[NOOSPHERE] Runtime closed');

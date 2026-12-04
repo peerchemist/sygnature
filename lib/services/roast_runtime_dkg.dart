@@ -1,5 +1,7 @@
 part of 'roast_runtime_manager.dart';
 
+enum _ExistingDkgResolution { none, resumed, cancelled }
+
 extension _RoastDkgRuntime on RoastRuntimeManager {
   Future<void> _requestDkg(
     RoastSetup setup, {
@@ -147,7 +149,7 @@ extension _RoastDkgRuntime on RoastRuntimeManager {
       () => worker.rejectDkg(setup.id, proposal),
     );
     await _deleteDkgSecret(setup.id, proposal.name);
-    _dkgProposals.remove('${setup.id}:$proposalHex');
+    _dkgProposals[setup.id]?.remove(proposalHex);
     return _ExistingDkgResolution.cancelled;
   }
 
@@ -157,7 +159,7 @@ extension _RoastDkgRuntime on RoastRuntimeManager {
       error.message.contains('DKG request with same name exists');
 
   Future<void> _acceptDkg(String setupId, String proposalHex) async {
-    final proposal = _dkgProposals['$setupId:$proposalHex'];
+    final proposal = _dkgProposals[setupId]?[proposalHex];
     if (proposal == null) {
       throw StateError('The DKG proposal is no longer available.');
     }
@@ -177,7 +179,7 @@ extension _RoastDkgRuntime on RoastRuntimeManager {
   }
 
   Future<void> _rejectDkg(String setupId, String proposalHex) async {
-    final proposal = _dkgProposals['$setupId:$proposalHex'];
+    final proposal = _dkgProposals[setupId]?[proposalHex];
     if (proposal == null) {
       throw StateError('The DKG proposal is no longer available.');
     }
@@ -212,6 +214,94 @@ extension _RoastDkgRuntime on RoastRuntimeManager {
       );
       rethrow;
     }
+  }
+
+  bool _dkgMatchesSetup(WorkerDkgStatus status, RoastSetup setup) {
+    final approved = _approvedDkgDetailsBySetup[setup.id];
+    return status.name == setup.keyName &&
+        status.threshold == setup.threshold &&
+        status.creator == setup.hostParticipantId &&
+        status.expiry.isAfter(DateTime.now()) &&
+        bytesEqual(
+          status.decodeProposal().groupFingerprint,
+          RoastRuntimeManager._group(setup).fingerprint,
+        ) &&
+        (approved == null
+            ? status.description == roastKeyDescription(setup)
+            : bytesEqual(status.proposalBytes, approved));
+  }
+
+  void _rememberDkgs(NoosphereWorkerSnapshot snapshot) {
+    for (final proposal in snapshot.dkgs) {
+      final proposalHex = bytesToHex(proposal.proposalBytes);
+      final previous = _dkgProposals[snapshot.setupId]?[proposalHex];
+      if (previous != null &&
+          previous.name == proposal.name &&
+          previous.description == proposal.description &&
+          previous.threshold == proposal.threshold &&
+          previous.expiry == proposal.expiry &&
+          previous.creator == proposal.creator &&
+          previous.stage == proposal.stage &&
+          previous.canResume == proposal.canResume &&
+          listEquals(
+            previous.completedParticipants,
+            proposal.completedParticipants,
+          )) {
+        continue;
+      }
+      final participantCount = _setups[snapshot.setupId]?.participantCount;
+      AppLogger.info(
+        '${RoastRuntimeManager._roastScope(snapshot.setupId)} DKG ${RoastRuntimeManager._shortId(proposalHex)} '
+        'snapshot stage=${proposal.stage}, '
+        'completed=${proposal.completedParticipants.length}/'
+        '${participantCount ?? '?'}',
+      );
+      _publishDkg(snapshot.setupId, proposalHex, proposal);
+    }
+  }
+
+  void _onDkgEvent(WorkerDkgEvent event) {
+    final proposalHex = bytesToHex(event.status.proposalBytes);
+    AppLogger.info(
+      '${RoastRuntimeManager._roastScope(event.setupId)} '
+      'DKG ${RoastRuntimeManager._shortId(proposalHex)} '
+      'stage=${event.status.stage}, rejected=${event.rejected}',
+      error: event.failure,
+    );
+    _publishDkg(
+      event.setupId,
+      proposalHex,
+      event.status,
+      rejected: event.rejected,
+      failure: event.failure,
+    );
+  }
+
+  void _publishDkg(
+    String setupId,
+    String proposalHex,
+    WorkerDkgStatus proposal, {
+    bool rejected = false,
+    String? failure,
+  }) {
+    (_dkgProposals[setupId] ??= {})[proposalHex] = proposal;
+    if (rejected) _runBackground(_deleteDkgSecret(setupId, proposal.name));
+    _events.add(
+      RoastRuntimeDkgEvent(
+        setupId,
+        proposalHex: proposalHex,
+        name: proposal.name,
+        threshold: proposal.threshold,
+        creator: proposal.creator,
+        expiry: proposal.expiry,
+        description: proposal.description,
+        stage: proposal.stage,
+        rejected: rejected,
+        canResume: proposal.canResume,
+        completedParticipantIds: proposal.completedParticipants,
+        failure: failure,
+      ),
+    );
   }
 
   Future<NoosphereWorkerSnapshot> _reconcileDkgSecrets(
