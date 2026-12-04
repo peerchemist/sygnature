@@ -5,13 +5,13 @@ publish_to: 'none'
 version: 0.9.77+64
 
 environment:
-  sdk: ^3.13.4
+  sdk: ^3.14.0
 
 dependencies:
   flutter:
     sdk: flutter
-  material_ui: ^1.11.1
-  flutter_soloud: ^5.4.0
+  material_ui: ^1.12.0
+  flutter_soloud: ^5.5.0
   flutter_secure_storage: ^11.2.0
   hive_ce: ^2.24.0
   hive_ce_flutter: ^2.6.0
