@@ -109,10 +109,10 @@ packages:
     dependency: "direct main"
     description:
       name: coinlib
-      sha256: "52594092b4595e92bfc44067cd001a201d5d03490bff44e4844ca52f718f1308"
+      sha256: d1d5247a3427bba0af9ed10125b30d90c482d300d4b92f22c442e0ea589390b3
       url: "https://pub.dev"
     source: hosted
-    version: "6.1.0"
+    version: "6.1.1"
   collection:
     dependency: transitive
     description:
@@ -489,18 +489,18 @@ packages:
     dependency: transitive
     description:
       name: iroh_flutter
-      sha256: "269a6ea9b51284d56deecb0a9ce17512570dba305c9aee15a01e1042534a64de"
+      sha256: "9ae8e3002b903d89a0eabd9bd0f39f00ae758d3b19827547d644469f5c597b3e"
       url: "https://pub.dev"
     source: hosted
-    version: "1.6.0"
+    version: "1.7.0"
   iroh_quic:
     dependency: "direct main"
     description:
       name: iroh_quic
-      sha256: "2223ed889e3ad6e5345bf5b555b5a62e22b69b52594ea6e782876186defe858b"
+      sha256: "8f177b978578dc8f61b2815719a457678393a745d7d78034594ba9ca12627e4a"
       url: "https://pub.dev"
     source: hosted
-    version: "1.6.0"
+    version: "1.7.0"
   isolate_channel:
     dependency: transitive
     description:
@@ -665,38 +665,38 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/noosphere_client"
-      ref: "0.7.5"
-      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
+      ref: "0.7.6"
+      resolved-ref: "3eae7a79802c0b3f7b652fdc7612d43bec4aba54"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.5"
+    version: "0.7.6"
   noosphere_flutter:
     dependency: "direct main"
     description:
       path: "packages/noosphere_flutter"
-      ref: "0.7.5"
-      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
+      ref: "0.7.6"
+      resolved-ref: "3eae7a79802c0b3f7b652fdc7612d43bec4aba54"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.5"
+    version: "0.7.6"
   noosphere_protocol:
     dependency: "direct main"
     description:
       path: "packages/noosphere_protocol"
-      ref: "0.7.5"
-      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
+      ref: "0.7.6"
+      resolved-ref: "3eae7a79802c0b3f7b652fdc7612d43bec4aba54"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.5"
+    version: "0.7.6"
   noosphere_server:
     dependency: "direct main"
     description:
       path: "packages/noosphere_server"
-      ref: "0.7.5"
-      resolved-ref: "2ac03e6c89675596ce5887fecf915a4dc7c7281e"
+      ref: "0.7.6"
+      resolved-ref: "3eae7a79802c0b3f7b652fdc7612d43bec4aba54"
       url: "https://github.com/peerchemist/noosphere.git"
     source: git
-    version: "0.7.5"
+    version: "0.7.6"
   objective_c:
     dependency: transitive
     description:

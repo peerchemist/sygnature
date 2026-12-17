@@ -18,7 +18,7 @@ dependencies:
   workmanager: ^0.10.10
   path: ^1.9.1
   path_provider: ^2.1.6
-  coinlib: ^6.1.0
+  coinlib: ^6.1.1
   cryptography: ^2.9.0
   cbor: ^6.5.5
   file_picker: ^13.6.1
@@ -28,23 +28,23 @@ dependencies:
   noosphere_flutter:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_flutter
   noosphere_protocol:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_protocol
-  iroh_quic: 1.6.0
+  iroh_quic: 1.7.0
   noosphere_client:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_client
   noosphere_server:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_server
   flutter_local_notifications: ^23.0.4
   app_links: ^7.2.2
@@ -56,17 +56,17 @@ dependency_overrides:
   noosphere_protocol:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_protocol
   noosphere_client:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_client
   noosphere_server:
     git:
       url: https://github.com/peerchemist/noosphere.git
-      ref: 0.7.5
+      ref: 0.7.6
       path: packages/noosphere_server
 
 hooks:

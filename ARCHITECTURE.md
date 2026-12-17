@@ -539,7 +539,7 @@ The behavior described above is defined primarily in:
 - `lib/services/public_feed_poller.dart`
 - `lib/storage/public_feed_store.dart`
 - `lib/storage/roast_storage.dart`
-- [Noosphere 0.7.5](https://github.com/peerchemist/noosphere/tree/0.7.5)
+- [Noosphere 0.7.6](https://github.com/peerchemist/noosphere/tree/0.7.6)
   - `packages/noosphere_protocol/spec/CBOR_WIRE.cddl`
   - `packages/noosphere_protocol/lib/src/wire/cbor_codec.dart`
   - `packages/noosphere_protocol/lib/src/wire/messages.dart`
