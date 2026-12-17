@@ -263,13 +263,24 @@ class _FakeAudio implements SoLoud {
   bool getIsValidVoiceHandle(SoundHandle handle) => live.contains(handle);
 
   @override
-  Future<void> stop(SoundHandle handle) async => live.remove(handle);
+  Future<void> stop(
+    SoundHandle handle, {
+    Duration fadeOut = Duration.zero,
+  }) async => live.remove(handle);
 
   @override
-  void fadeVolume(SoundHandle handle, double to, Duration time) => fades++;
+  void fadeVolume(
+    SoundHandle handle,
+    double to,
+    Duration time, {
+    bool thenStop = false,
+  }) => fades++;
 
   @override
-  Future<void> disposeSource(AudioSource source) async {
+  Future<void> disposeSource(
+    AudioSource source, {
+    Duration fadeOut = Duration.zero,
+  }) async {
     disposedSources.add(source);
     live.clear();
   }
