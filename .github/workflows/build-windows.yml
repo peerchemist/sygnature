@@ -21,6 +21,9 @@ jobs:
         with:
           path: sygnature_ng
 
+      - name: Install unzip for Flutter setup
+        run: choco install unzip --yes --no-progress
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2.23.0
         with:
